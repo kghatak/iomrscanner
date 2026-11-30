@@ -13,6 +13,36 @@ A modern PyQt5 desktop application for processing and analyzing OMR (Optical Mar
 
 ## 🚀 Quick Start
 
+### Automatic Windows setup (recommended for end users)
+
+Download [run_app.bat](run_app.bat) and double-click it. No Git, Python,
+Tesseract, Poppler, or administrator access is required beforehand.
+
+- Requires **x64 Windows 10 version 1803 or later / Windows 11**, Windows
+   PowerShell 5.1, the built-in `tar.exe`, internet access, and several GB of
+   free disk space. ARM64 and 32-bit Windows are not supported.
+- Downloads the public GitHub project at the launcher's **pinned commit**;
+   this is a source snapshot, not a Git clone or an automatic pull of the latest branch.
+- Installs isolated Python 3.12, Tesseract with English language data, Poppler,
+   and the project's Python requirements under `%LOCALAPPDATA%\BignanManchaOMR`.
+- Tests package consistency, real OCR, and PDF conversion before first launch,
+   then creates a desktop shortcut.
+- Configures PATH for the app automatically and adds its Tesseract/Poppler
+   folder to your **user PATH** if missing. It preserves existing entries and
+   does not add its Python to the global PATH. Reopen existing terminals to
+   see the saved change; no manual PATH editing is needed for the app.
+- Subsequent launches reuse the installation. Use `--check` to verify it,
+   `--repair` to reinstall/repair it, or `--uninstall` to remove it. Uninstall
+   also removes the PATH entry if this launcher added it.
+
+First setup downloads large packages, including PyTorch. Restricted networks,
+blocked PowerShell, antivirus policies, or missing Windows updates can still
+prevent setup; this is not a guarantee of compatibility with every machine.
+The source commit is pinned, but dependency versions are not fully locked.
+Launching from a checkout still runs the downloaded snapshot, not local edits.
+
+### Manual / developer setup
+
 1. **Clone the repository**
    ```bash
    git clone <your-repo-url>
@@ -41,7 +71,8 @@ A modern PyQt5 desktop application for processing and analyzing OMR (Optical Mar
    source qt_env1/bin/activate && python main.py
    ```
 
-> **Windows Users:** See [docs/WINDOWS_SETUP_GUIDE.md](docs/WINDOWS_SETUP_GUIDE.md) for detailed setup instructions including Poppler installation.
+> **Windows end users:** Prefer the automatic setup above. The manual steps
+> require separately installed Python, Tesseract, and Poppler.
 
 ## 📦 Building Installers
 

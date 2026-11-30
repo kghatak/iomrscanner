@@ -28,6 +28,7 @@ $ManagerDir = Join-Path $InstallRoot 'manager'
 $Manager = Join-Path $ManagerDir 'Library\bin\micromamba.exe'
 $ReadyFile = Join-Path $InstallRoot 'ready.txt'
 $OwnerFile = Join-Path $InstallRoot 'installation-owner.txt'
+$TesseractPathFile = Join-Path $InstallRoot 'tesseract-user-path.txt'
 $OwnerId = 'BignanManchaOMR-managed-install-v1'
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Bignan Mancha OMR Reader.lnk'
 $Work = $null
@@ -77,6 +78,73 @@ function Expand-Source([string]$Archive, [string]$Destination) {
         }
     } finally { $zip.Dispose() }
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
+}
+
+function Send-EnvironmentChange {
+    # Notify Explorer so future terminals inherit the updated user PATH.
+    try {
+        if (-not ('OMR.EnvironmentNotification' -as [type])) {
+            Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+namespace OMR {
+    public static class EnvironmentNotification {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message,
+            UIntPtr wparam, string lparam, uint flags, uint timeout, out UIntPtr result);
+    }
+}
+'@
+        }
+        $result = [UIntPtr]::Zero
+        $sent = [OMR.EnvironmentNotification]::SendMessageTimeout([IntPtr]0xffff, 0x001a,
+            [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
+        if ($sent -eq [IntPtr]::Zero) { Write-Warning 'PATH saved. Sign out and back in if new terminals do not see it.' }
+    } catch { Write-Warning "PATH saved, but Windows could not be notified: $($_.Exception.Message)" }
+}
+
+function Update-TesseractUserPath(
+    [string]$Directory,
+    [switch]$Remove,
+    [Microsoft.Win32.RegistryKey]$RegistryRoot = [Microsoft.Win32.Registry]::CurrentUser
+) {
+    if (-not $Remove -and -not (Test-Path -LiteralPath (Join-Path $Directory 'tesseract.exe') -PathType Leaf)) {
+        throw "Cannot register Tesseract PATH: executable not found in $Directory."
+    }
+    # Read the raw registry value: expanding %VARIABLES% here would rewrite
+    # unrelated PATH entries. Never use setx (which can truncate long paths).
+    $key = $RegistryRoot.CreateSubKey('Environment')
+    try {
+        $current = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($null -ne $current) {
+            $kind = $key.GetValueKind('Path')
+            if ($kind -notin @([Microsoft.Win32.RegistryValueKind]::String, [Microsoft.Win32.RegistryValueKind]::ExpandString)) {
+                throw 'User PATH is not a string. Correct it in Windows Environment Variables before retrying.'
+            }
+        }
+        $entries = @()
+        if ($null -ne $current) { $entries = @(([string]$current).Split(';')) }
+        $normalized = [Environment]::ExpandEnvironmentVariables($Directory).Trim().Trim('"').TrimEnd('\')
+        $matches = @($entries | Where-Object {
+            [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).TrimEnd('\') -ieq $normalized
+        })
+        if ($Remove) {
+            if ($matches.Count -eq 0) { return $false }
+            $remaining = @($entries | Where-Object {
+                [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).TrimEnd('\') -ine $normalized
+            })
+            $updated = $remaining -join ';'
+        } else {
+            if ($matches.Count -gt 0) { return $false }
+            $separator = ''
+            if ($current -and -not ([string]$current).EndsWith(';')) { $separator = ';' }
+            $updated = [string]$current + $separator + $Directory
+        }
+        $key.SetValue('Path', $updated, $kind)
+    } finally { $key.Dispose() }
+    Send-EnvironmentChange
+    return $true
 }
 
 function Set-ToolEnvironment {
@@ -149,6 +217,11 @@ try {
         Write-Host 'It does not remove system Python/Tesseract/Poppler or scans outside that folder.'
         try { $confirmation = Read-Host 'Type REMOVE to confirm' } finally { $uninstallLock.Dispose() }
         if ($confirmation -cne 'REMOVE') { exit 0 }
+        # Leave pre-existing user entries and all machine-wide PATH entries alone.
+        if ((Test-Path -LiteralPath $TesseractPathFile) -and
+            (Get-Content -LiteralPath $TesseractPathFile -Raw).Trim() -eq "$EnvDir\Library\bin") {
+            $null = Update-TesseractUserPath "$EnvDir\Library\bin" -Remove
+        }
         if (Test-Path -LiteralPath $InstallRoot) { Remove-Item -LiteralPath $InstallRoot -Recurse -Force }
         if (Test-Path -LiteralPath $Shortcut) { Remove-Item -LiteralPath $Shortcut -Force }
         Write-Host 'Uninstalled.'
@@ -229,6 +302,14 @@ try {
     } else {
         Set-ToolEnvironment
         if (-not (Test-Path -LiteralPath "$EnvDir\python.exe")) { throw 'Python is missing. Run with --repair.' }
+    }
+    # Register only the native-tool folder, not this installation's Python.
+    # The process-local PATH above still takes priority over other installations.
+    $tesseractBin = "$EnvDir\Library\bin"
+    if (Update-TesseractUserPath $tesseractBin) {
+        Set-Content -LiteralPath $TesseractPathFile -Value $tesseractBin -Encoding UTF8
+        Write-Host "Added Tesseract/Poppler folder to your user PATH: $tesseractBin"
+        Write-Host 'Existing terminals must be reopened; this application is already configured.'
     }
     Write-Host 'Starting application. Keep this console open until you close the application.'
     Push-Location $SourceDir

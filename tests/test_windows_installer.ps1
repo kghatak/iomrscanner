@@ -26,13 +26,15 @@ foreach ($statement in $ast.EndBlock.Statements) {
     }
 }
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('OMR installer tests ' + [Guid]::NewGuid().ToString('N'))
-$oldPath = $env:PATH
-$oldData = $env:TESSDATA_PREFIX
-$oldHome = $env:PYTHONHOME
-$oldPythonPath = $env:PYTHONPATH
-$oldUnbuffered = $env:PYTHONUNBUFFERED
-$oldNoUserSite = $env:PYTHONNOUSERSITE
-$oldPoppler = $env:OMR_POPPLER_BIN
+$savedEnvironment = @{}
+foreach ($name in @('PATH', 'TESSDATA_PREFIX', 'PYTHONHOME', 'PYTHONPATH', 'PYTHONUNBUFFERED', 'PYTHONNOUSERSITE', 'OMR_POPPLER_BIN', 'OMR_TEST_TESSERACT')) {
+    $savedEnvironment[$name] = @{ Exists = Test-Path "Env:$name"; Value = [Environment]::GetEnvironmentVariable($name, 'Process') }
+}
+$registryTestPath = 'Software\BignanManchaOMR-InstallerTests-' + [Guid]::NewGuid().ToString('N')
+$testRegistry = $null
+$script:notificationCount = 0
+# Tests must not broadcast changes or write the real user PATH.
+function Send-EnvironmentChange { $script:notificationCount++ }
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -78,20 +80,58 @@ try {
     Run-Checked $env:ComSpec @('/d', '/c', 'exit 0')
     Assert-Throws { Run-Checked $env:ComSpec @('/d', '/c', 'exit 7') } 'Native command failure was ignored.'
 
+    $testRegistry = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($registryTestPath)
+    $bin = Join-Path $EnvDir 'Library\bin'
+    Assert-Throws { Update-TesseractUserPath $bin -RegistryRoot $testRegistry } 'Missing Tesseract executable was registered.'
+    New-Item -ItemType Directory -Path $bin -Force | Out-Null
+    New-Item -ItemType File -Path (Join-Path $bin 'tesseract.exe') | Out-Null
+    Assert-True (Update-TesseractUserPath $bin -RegistryRoot $testRegistry) 'Missing user PATH was not created.'
+    $pathKey = $testRegistry.OpenSubKey('Environment', $true)
+    try {
+        Assert-True ($pathKey.GetValue('Path') -eq $bin) 'Wrong folder registered.'
+        Assert-True (-not (Update-TesseractUserPath $bin -RegistryRoot $testRegistry)) 'Repeated registration duplicated PATH.'
+        Assert-True ($script:notificationCount -eq 1) 'Unchanged PATH triggered a notification.'
+
+        # Preserve raw expandable values, long paths, and registry value type.
+        $longPath = '%USERPROFILE%\custom;' + (('C:\LongFolder;' * 400))
+        $pathKey.SetValue('Path', $longPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        Assert-True (Update-TesseractUserPath $bin -RegistryRoot $testRegistry) 'Entry was not added to a long PATH.'
+        $raw = $pathKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        Assert-True ($raw -ceq ($longPath + $bin)) 'Long PATH was truncated, expanded, or otherwise changed.'
+        Assert-True ($pathKey.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) 'Expandable PATH type changed.'
+        Assert-True (Update-TesseractUserPath $bin -Remove -RegistryRoot $testRegistry) 'Installer PATH entry was not removed.'
+        $raw = $pathKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        Assert-True ($raw -ceq $longPath.TrimEnd(';')) 'Uninstall changed unrelated entries.'
+        Assert-True (-not (Update-TesseractUserPath $bin -Remove -RegistryRoot $testRegistry)) 'Repeated removal changed PATH.'
+
+        $env:OMR_TEST_TESSERACT = $bin
+        foreach ($equivalent in @(($bin.ToUpperInvariant() + '\'), ('"' + $bin + '"'), '%OMR_TEST_TESSERACT%')) {
+            $existing = 'C:\Existing;' + $equivalent
+            $pathKey.SetValue('Path', $existing, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+            Assert-True (-not (Update-TesseractUserPath $bin -RegistryRoot $testRegistry)) "Equivalent entry duplicated: $equivalent"
+            Assert-True ($pathKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -ceq $existing) 'Existing PATH was rewritten.'
+        }
+        $pathKey.SetValue('Path', 'C:\Existing', [Microsoft.Win32.RegistryValueKind]::String)
+        Assert-True (Update-TesseractUserPath $bin -RegistryRoot $testRegistry) 'Plain string PATH was not updated.'
+        Assert-True ($pathKey.GetValue('Path') -ceq ('C:\Existing;' + $bin)) 'PATH separator was not inserted.'
+        Assert-True ($pathKey.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::String) 'Plain string PATH type changed.'
+        $pathKey.SetValue('Path', 7, [Microsoft.Win32.RegistryValueKind]::DWord)
+        Assert-Throws { Update-TesseractUserPath $bin -RegistryRoot $testRegistry } 'Non-string PATH was silently overwritten.'
+    } finally { $pathKey.Dispose() }
+
     # Exercise the actual CMD -> Windows PowerShell boundary, including paths
     # with spaces, without running setup or requiring an existing installation.
     $copy = Join-Path $temp 'shareable launcher.bat'
     Copy-Item -LiteralPath $launcher -Destination $copy
     & $env:ComSpec /d /c "echo. | call `"$copy`" --invalid-option"
     Assert-True ($LASTEXITCODE -eq 1) 'Invalid argument did not produce a failure exit code.'
-    Write-Host 'PASS: PowerShell 5.1 parsing, safe extraction, tool environment, native failures, and standalone CMD bootstrap.'
+    Write-Host 'PASS: parsing, safe extraction, tool environment, persistent user PATH, native failures, and standalone CMD bootstrap.'
 } finally {
-    $env:PATH = $oldPath
-    $env:TESSDATA_PREFIX = $oldData
-    $env:PYTHONHOME = $oldHome
-    $env:PYTHONPATH = $oldPythonPath
-    $env:PYTHONUNBUFFERED = $oldUnbuffered
-    $env:PYTHONNOUSERSITE = $oldNoUserSite
-    $env:OMR_POPPLER_BIN = $oldPoppler
+    foreach ($name in $savedEnvironment.Keys) {
+        if ($savedEnvironment[$name].Exists) { Set-Item "Env:$name" $savedEnvironment[$name].Value }
+        else { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    }
+    if ($testRegistry) { $testRegistry.Dispose() }
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($registryTestPath, $false)
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
