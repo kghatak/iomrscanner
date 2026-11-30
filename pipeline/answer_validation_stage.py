@@ -339,13 +339,10 @@ class AnswerValidationStage(PipelineStage):
         for question_idx in range(len(final_answer)):
             marked_answer = final_answer[question_idx]
             
-            # Skip if question not marked (marked_answer == -1)
-            if marked_answer == -1:
-                skipped_answers += 1
-                continue
-            
             # Check if we have answer key for this question
             if question_idx >= len(uploaded_answer_key):
+                if marked_answer == -1:
+                    skipped_answers += 1
                 print(f"[{class_name}] ⚠️  WARNING: No answer key entry for question {question_idx + 1}")
                 continue
             
@@ -353,38 +350,28 @@ class AnswerValidationStage(PipelineStage):
             correctchoice = answer_key_entry.get('correctchoice', -1)
             questioncategory = answer_key_entry.get('questioncategory', '').strip()
             marks = answer_key_entry.get('marks', 0)
-            wrongquestion = answer_key_entry.get('wrongquestion', False)
-            
-            # Convert wrongquestion to boolean if it's an integer
-            if isinstance(wrongquestion, int):
-                wrongquestion = bool(wrongquestion)
+            wrongquestion = str(answer_key_entry.get('wrongquestion', False)).strip().lower() in {'1', 'true', '1.0'}
             
             # Initialize category if not exists
             if questioncategory:
                 if questioncategory not in marks_by_category:
                     marks_by_category[questioncategory] = 0
             
-            # Handle WrongQuestion == 1: If attempted, award full marks regardless of correctness
+            # WrongQuestion == 1 awards full marks even for a blank answer.
             if wrongquestion:
-                if marked_answer != -1:
-                    # Question was attempted - award full marks
-                    wrong_questions_count += 1
-                    if questioncategory:
-                        marks_by_category[questioncategory] += marks
-                        print(f"[{class_name}] ✅ Question {question_idx + 1}: Wrong question but attempted! "
-                              f"Category: {questioncategory}, Full Marks: +{marks}")
-                    else:
-                        print(f"[{class_name}] ✅ Question {question_idx + 1}: Wrong question but attempted! "
-                              f"(No category), Full Marks: +{marks}")
-                    correct_answers += 1  # Count as correct for statistics
-                else:
-                    # Question was not attempted - skip
-                    wrong_questions_count += 1
-                    print(f"[{class_name}] ⚠️  Question {question_idx + 1} is marked as wrong question and not attempted. Skipping.")
+                wrong_questions_count += 1
+                if questioncategory:
+                    marks_by_category[questioncategory] += marks
+                correct_answers += 1
+                print(f"[{class_name}] ✅ Question {question_idx + 1}: WrongQuestion=1, Full Marks: +{marks}")
+                continue
+
+            if marked_answer == -1:
+                skipped_answers += 1
                 continue
             
             # Normal validation: Check if marked answer matches correct choice
-            if marked_answer == correctchoice:
+            if self._is_answer_credited(marked_answer, answer_key_entry):
                 # Correct answer - add marks to category
                 correct_answers += 1
                 if questioncategory:
@@ -416,7 +403,7 @@ class AnswerValidationStage(PipelineStage):
         print(f"[{class_name}]   Correct answers: {correct_answers}")
         print(f"[{class_name}]   Incorrect answers: {incorrect_answers}")
         print(f"[{class_name}]   Skipped answers: {skipped_answers}")
-        print(f"[{class_name}]   Wrong questions skipped: {wrong_questions_count}")
+        print(f"[{class_name}]   Wrong questions awarded: {wrong_questions_count}")
         print(f"[{class_name}]   Marks by category:")
         total_marks_obtained = 0
         for category, marks in marks_by_category.items():
@@ -437,6 +424,19 @@ class AnswerValidationStage(PipelineStage):
         
         return validation_result
     
+    @staticmethod
+    def _is_answer_credited(marked_answer, entry):
+        wrong = entry.get('wrongquestion', False)
+        wrong = str(wrong).strip().lower() in {'1', 'true', '1.0'}
+        if wrong:
+            return True
+        if marked_answer not in (0, 1, 2, 3):
+            return False
+        correct = entry.get('correctchoice', -1)
+        if entry.get('award_on_attempt', False) or (isinstance(correct, str) and ',' in correct):
+            return True
+        return marked_answer == correct
+
     def _mark_answer_correctness_on_images(self, final_answer: List[int], uploaded_answer_key: List[Dict],
                                           context: Dict[str, Any], original_image: np.ndarray) -> None:
         """
@@ -518,24 +518,11 @@ class AnswerValidationStage(PipelineStage):
                 continue
             
             answer_key_entry = uploaded_answer_key[question_idx]
-            correctchoice = answer_key_entry.get('correctchoice', -1)
-            wrongquestion = answer_key_entry.get('wrongquestion', False)
-            
-            # Convert wrongquestion to boolean if needed
-            if isinstance(wrongquestion, int):
-                wrongquestion = bool(wrongquestion)
-            
             x, y, r_mean = question_circle_map[question_idx]
             r_mean_int = int(round(r_mean))
             
             # Determine if answer is correct
-            is_correct = False
-            if wrongquestion:
-                # Wrong question: any attempt is considered correct
-                is_correct = True
-            elif marked_answer == correctchoice:
-                # Normal question: matches correct choice
-                is_correct = True
+            is_correct = self._is_answer_credited(marked_answer, answer_key_entry)
             
             # Draw tick or cross
             if is_correct:

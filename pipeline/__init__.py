@@ -14,10 +14,12 @@ from .pipeline_stages import (
     OMRAnswerExtractionStage,
     APIUploadStage
 )
+from .qr_context_stage import QrContextStage
 
 __all__ = [
     'PipelineStage',
     'PipelineManager',
+    'QrContextStage',
     'ArUcoCheckStage',
     'OrientationCheckStage',
     'RollNumberExtractionStage',

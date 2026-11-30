@@ -51,6 +51,7 @@ class OmrQrResult:
     data: Optional[OmrQrData] = None
     source: Optional[str] = None
     message: Optional[str] = None
+    raw_payload: Optional[str] = None
 
     @property
     def is_valid(self) -> bool:
@@ -62,6 +63,7 @@ class OmrQrResult:
             "data": self.data.as_dict() if self.data else None,
             "source": self.source,
             "message": self.message,
+            "raw_payload": self.raw_payload,
         }
 
 
@@ -134,6 +136,7 @@ class OmrQrReader:
                         data=parsed_result.data,
                         source=candidate_source,
                         message=parsed_result.message,
+                        raw_payload=decoded,
                     )
                     if parsed_result.is_valid:
                         return parsed_result
@@ -150,9 +153,12 @@ class OmrQrReader:
 
     def _candidate_images(self, image: np.ndarray):
         height, width = image.shape[:2]
+        header_right = image[0:max(1, int(height * 0.18)), int(width * 0.65):width]
         top_right = image[0:max(1, int(height * 0.5)), int(width * 0.5):width]
 
-        for region_name, region in (("full", image), ("top_right", top_right)):
+        # New sheets place the QR in the header. Try that small region first;
+        # broader regions retain support for older layouts and rotated sheets.
+        for region_name, region in (("header_right", header_right), ("top_right", top_right), ("full", image)):
             gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY) if region.ndim == 3 else region
             clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
             variants = (("color", region), ("gray", gray), ("contrast", clahe))

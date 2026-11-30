@@ -610,6 +610,7 @@ class PipelineProcessingWorker(QThread):
     file_processed = pyqtSignal(dict)  # individual file result
     status_message = pyqtSignal(str)  # detailed status messages for logging
     request_roll_number_input = pyqtSignal(str, str, object)  # image_path, expected_prefix, callback
+    request_roll_reconciliation = pyqtSignal(str, object, object)
     
     def __init__(self, source_folder, output_folder, expected_markers, pipeline_parameters=None, parent_widget=None):
         super().__init__()
@@ -718,8 +719,23 @@ class PipelineProcessingWorker(QThread):
                 return roll_number_callback_dict.get('roll_number') if roll_number_callback_dict.get('success') else None
             
             # Add helper function to pipeline parameters
+            def reconcile_roll_helper(image_path, comparison):
+                # Qt widgets stay on the main thread. Each request owns its
+                # event/response so late replies cannot affect another sheet.
+                import threading
+                event = threading.Event()
+                response = {'event': event, 'selection': None, 'expired': False}
+                self.request_roll_reconciliation.emit(image_path, comparison, response)
+                # Require user confirmation; no automatic choice on timeout.
+                while not event.wait(0.1):
+                    if self.is_cancelled:
+                        response['expired'] = True
+                        return None
+                return response['selection']
+
             pipeline_params_with_helper = self.pipeline_parameters.copy()
             pipeline_params_with_helper['_roll_number_input_helper'] = request_roll_number_input_helper
+            pipeline_params_with_helper['_roll_number_reconciliation_helper'] = reconcile_roll_helper
             pipeline_params_with_helper['_parent_widget'] = self.parent_widget
             
             # Process each image through the pipeline
@@ -1439,6 +1455,14 @@ class ResultsPanel(QWidget):
         if hasattr(self, 'uploaded_results_data') and self.uploaded_results_data:
             self.pipeline_parameters['uploaded_results_data'] = self.uploaded_results_data
             self.add_to_processing_log(f"📋 Uploaded results data found: {len(self.uploaded_results_data)} rows")
+
+        if not self.pipeline_parameters.get('uploaded_results_data'):
+            QMessageBox.warning(
+                self, "Answer Key Required",
+                "Use 'Upload Results' to load the answer-key Excel/CSV file first.\n\n"
+                "The pipeline needs the answer key to calculate and upload marks."
+            )
+            return
         
         # Get expected marker IDs from checkboxes
         expected_markers = []
@@ -1480,6 +1504,7 @@ class ResultsPanel(QWidget):
         )
         # Connect roll number input request signal
         self.pipeline_worker.request_roll_number_input.connect(self.handle_roll_number_input_request)
+        self.pipeline_worker.request_roll_reconciliation.connect(self.handle_roll_reconciliation_request)
         self.pipeline_worker.start()
         
         # Add initial messages to popup dialog
@@ -1911,6 +1936,18 @@ class ResultsPanel(QWidget):
             callback_obj['success'] = False
             callback_obj['cancelled'] = True
     
+    def handle_roll_reconciliation_request(self, image_path, comparison, response):
+        from .roll_reconciliation_dialog import RollReconciliationDialog
+        if response.get('expired'):
+            response['event'].set()
+            return
+        try:
+            dialog = RollReconciliationDialog(image_path, comparison, self)
+            if dialog.exec_() == QDialog.Accepted and not response.get('expired'):
+                response['selection'] = dialog.selection
+        finally:
+            response['event'].set()
+
     def on_pipeline_processing_finished(self, results):
         """Handle completion of pipeline batch processing."""
         # Check for errors first

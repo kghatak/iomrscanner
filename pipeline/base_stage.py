@@ -115,8 +115,8 @@ class PipelineStage(ABC):
         for key, value in context.items():
             if key == "qr_result":
                 print(f"{log_prefix}   qr_result: status={value.status.value}")
-            elif key in {"qr_identity", "qr_studentID", "qr_exam_roll_number"}:
-                print(f"{log_prefix}   {key}: [validated identifier]")
+            elif key.startswith("qr_") and key not in {"qr_status", "qr_capture_status", "qr_capture_source", "qr_capture_message"}:
+                print(f"{log_prefix}   {key}: [QR metadata]")
             elif isinstance(value, str) and os.path.exists(value):
                 # It's a file path - add descriptive labels
                 file_type = ""

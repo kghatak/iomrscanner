@@ -57,5 +57,8 @@ class QrReadingStage(PipelineStage):
             result["qr_identity"] = qr_result.data.as_dict()
             result["qr_studentID"] = qr_result.data.student_code
             result["qr_exam_roll_number"] = qr_result.data.full_exam_roll_number
+            result["qr_exam_roll"] = qr_result.data.exam_roll
+            result["qr_exam_number"] = qr_result.data.exam_roll_number
+            result["qr_full_exam_roll"] = qr_result.data.full_exam_roll_number
 
         return result

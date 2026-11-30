@@ -178,8 +178,22 @@ class ImagePanel(QWidget):
             # Filter and sort in one pass for efficiency
             image_files = sorted([
                 f for f in files 
-                if os.path.splitext(f.lower())[1] in self.image_extensions
+                if os.path.splitext(f.lower())[1] in self.image_extensions and os.path.isfile(os.path.join(self.current_folder, f))
             ])
+            # Include extracted pages of PDFs in this folder, but not arbitrary
+            # nested results/error folders. Keep source PDFs out of image preview.
+            for filename in sorted(files):
+                if not filename.lower().endswith('.pdf'):
+                    continue
+                page_folder = os.path.splitext(filename)[0] + '_pages'
+                page_path = os.path.join(self.current_folder, page_folder)
+                if os.path.isdir(page_path):
+                    image_files.extend(
+                        os.path.join(page_folder, page)
+                        for page in sorted(os.listdir(page_path))
+                        if os.path.splitext(page.lower())[1] in self.image_extensions
+                        and os.path.isfile(os.path.join(page_path, page))
+                    )
             
             if not image_files:
                 item = QListWidgetItem("No images found in this folder")

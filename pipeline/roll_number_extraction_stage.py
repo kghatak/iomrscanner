@@ -11,6 +11,7 @@ import re
 from typing import Optional
 from .base_stage import PipelineStage
 from typing import Dict, Any
+from .omr_qr import OmrQrResult
 
 
 class RollNumberExtractionStage(PipelineStage):
@@ -31,12 +32,15 @@ class RollNumberExtractionStage(PipelineStage):
         print(f"[{class_name}] Full image path: {image_path}")
         
         try:
+            qr_parts = self._qr_roll_parts(context)
             # Check if pytesseract is available
             print(f"[{class_name}] Checking pytesseract availability")
             pytesseract_available = hasattr(self.processor, 'PYTESSERACT_AVAILABLE') and self.processor.PYTESSERACT_AVAILABLE
             print(f"[{class_name}] Pytesseract available: {pytesseract_available}")
             
             if not pytesseract_available:
+                if qr_parts:
+                    return self._resolve_roll_difference(image_path, context, None, "", None, None, qr_parts)
                 print(f"[{class_name}] ❌ ERROR: pytesseract not available")
                 print(f"[{class_name}] Returning failure result")
                 return self.create_stage_result(
@@ -55,6 +59,8 @@ class RollNumberExtractionStage(PipelineStage):
             image = cv2.imread(image_to_process)
             
             if image is None:
+                if qr_parts:
+                    return self._resolve_roll_difference(image_path, context, None, "", None, None, qr_parts)
                 print(f"[{class_name}] ❌ ERROR: Could not read image from path")
                 print(f"[{class_name}] Returning failure result")
                 return self.create_stage_result(
@@ -94,9 +100,26 @@ class RollNumberExtractionStage(PipelineStage):
             
             # Try to extract roll number using ArUco marker-based regions
             print(f"[{class_name}] Attempting ArUco marker-based roll number extraction")
-            roll_number, extracted_text, roll_rect = self._extract_roll_number_with_markers(
-                image, detection_info, detected_markers
-            )
+            try:
+                roll_number, extracted_text, roll_rect = self._extract_roll_number_with_markers(
+                    image, detection_info, detected_markers
+                )
+            except Exception:
+                if not qr_parts:
+                    raise
+                roll_number, extracted_text, roll_rect = None, 'OCR extraction failed', None
+
+            if qr_parts:
+                if roll_rect:
+                    x_min, y_min, x_max, y_max = roll_rect
+                    cv2.rectangle(viz_image, (x_min, y_min), (x_max, y_max), (255, 0, 0), 3)
+                    cv2.putText(viz_image, 'Roll Number', (x_min, y_min - 10),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2)
+                cv2.imwrite(viz_image_path, viz_image)
+                return self._resolve_roll_difference(
+                    image_to_process, context, roll_number, extracted_text,
+                    roll_rect, viz_image_path, qr_parts,
+                )
             
             if roll_number:
                 print(f"[{class_name}] ✅ SUCCESS: Roll number extracted: {roll_number}")
@@ -211,6 +234,75 @@ class RollNumberExtractionStage(PipelineStage):
         finally:
             print(f"[{class_name}] ====== Roll Number Extraction Stage Complete ======\n")
     
+    def _qr_roll_parts(self, context):
+        """Use only a validated QR result with nonempty roll components."""
+        qr_result = context.get('qr_result')
+        if not isinstance(qr_result, OmrQrResult) or not qr_result.is_valid:
+            return None
+        prefix = context.get('qr_exam_roll', qr_result.data.exam_roll)
+        number = context.get('qr_exam_number', qr_result.data.exam_roll_number)
+        if not isinstance(prefix, str) or not prefix.strip():
+            return None
+        if not isinstance(number, (str, int)) or isinstance(number, bool) or not str(number).strip():
+            return None
+        return prefix.strip().rstrip('-'), str(number).strip().lstrip('-')
+
+    def _resolve_roll_difference(self, image_path, context, ocr_roll, extracted_text,
+                                 roll_rect, viz_image_path, qr_parts):
+        """Reconcile unmodified OCR and QR before expected-prefix enforcement."""
+        qr_prefix, qr_number = qr_parts
+        qr_roll = f'{qr_prefix}-{qr_number}'
+        def normalize(value):
+            return re.sub(r'\s+', '', value or '').upper()
+
+        matched = bool(ocr_roll) and normalize(ocr_roll) == normalize(qr_roll)
+        if matched:
+            selection = {'source': 'matched', 'prefix': qr_prefix, 'number': qr_number}
+        else:
+            helper = context.get('_roll_number_reconciliation_helper')
+            if not callable(helper):
+                return self.create_stage_result(
+                    success=False, error='QR and page roll require user confirmation, but no reconciliation dialog is available',
+                    roll_number=None, ocr_roll_number=ocr_roll, qr_observed_roll_number=qr_roll,
+                )
+            selection = helper(image_path, {
+                'qr_roll_number': qr_roll, 'qr_prefix': qr_prefix, 'qr_number': qr_number,
+                'ocr_roll_number': ocr_roll, 'ocr_text': extracted_text,
+                'expected_prefix': context.get('expected_roll_number_prefix', ''),
+            })
+            if not selection:
+                return self.create_stage_result(
+                    success=False, error='Roll number reconciliation was cancelled', roll_number=None,
+                    ocr_roll_number=ocr_roll, qr_observed_roll_number=qr_roll,
+                )
+
+        source = selection.get('source')
+        if source in ('qr', 'matched'):
+            prefix, number = qr_prefix, qr_number
+        elif source == 'ocr' and ocr_roll:
+            prefix, number = self._find_split_dash(ocr_roll)
+            if prefix is None and '-' not in ocr_roll and len(ocr_roll) > 4 and ocr_roll[-4:].isdigit():
+                prefix, number = ocr_roll[:-4], ocr_roll[-4:]
+        elif source == 'manual':
+            prefix, number = selection.get('prefix'), selection.get('number')
+        else:
+            prefix, number = None, None
+        if not isinstance(prefix, str) or not isinstance(number, str):
+            return self.create_stage_result(success=False, error='Invalid roll number selection', roll_number=None)
+        prefix, number = prefix.strip().rstrip('-'), number.strip()
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_/-]*', prefix) or not re.fullmatch(r'[0-9]{4}', number):
+            return self.create_stage_result(success=False, error='Enter a valid exam roll prefix and exactly four number digits', roll_number=None)
+        selected_roll = f'{prefix}-{number}'
+        # Never enforce the dropdown prefix over an explicitly confirmed choice.
+        return self.create_stage_result(
+            success=True, roll_number=selected_roll, roll_number_prefix=prefix,
+            roll_number_suffix=number, roll_number_source=source,
+            roll_number_reconciled=True, roll_number_match=matched,
+            ocr_roll_number=ocr_roll, qr_observed_roll_number=qr_roll,
+            extracted_text=extracted_text, roll_number_rect=roll_rect,
+            **({'visualization_image_path': viz_image_path} if viz_image_path else {}),
+        )
+
     def _extract_roll_number_with_markers(self, image, detection_info: Dict, detected_markers: list) -> tuple:
         """
         Extract roll number using ArUco markers to define the OCR region.

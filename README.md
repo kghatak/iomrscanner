@@ -25,6 +25,15 @@ Tesseract, Poppler, or administrator access is required beforehand.
    this is a source snapshot, not a Git clone or an automatic pull of the latest branch.
 - Installs isolated Python 3.12, Tesseract with English language data, Poppler,
    and the project's Python requirements under `%LOCALAPPDATA%\BignanManchaOMR`.
+- Native tools and base Python live in the managed micromamba `environment`;
+   all application Python packages are installed in a separate standard `.venv`.
+   Every launch uses `.venv\Scripts\python.exe` and verifies that system/user-site
+   packages are disabled. No shell activation or system Python is needed.
+   Existing installations automatically create the venv on their next launch.
+- The current download is unauthenticated, so the repository and pinned commit
+   must be public for anyone to install. A private repository requires a different
+   authenticated distribution flow or a separately published installer; never
+   embed GitHub tokens in the launcher.
 - Tests package consistency, real OCR, and PDF conversion before first launch,
    then creates a desktop shortcut.
 - Configures PATH for the app automatically and adds its Tesseract/Poppler
@@ -164,6 +173,41 @@ python test_single_image_pipeline.py path/to/omr-image.jpg
 QR decoding uses OpenCV and reports `not_detected`, `detected_unreadable`,
 `invalid_json`, `invalid_payload`, `unsupported_version`, or `valid`. A QR failure
 does not stop OMR processing.
+
+### Sheet QR metadata capture
+
+The default pipeline starts with `QrContextStage` (`qr_context`), which captures
+the top-right QR before marker checks. It reuses the existing `OMR2` decoder and
+only adds metadata for downstream stages; it does not change OCR roll fields,
+student lookup, or API upload behavior.
+
+| Context field | QR content |
+| --- | --- |
+| `qr_version` | `v`: payload version |
+| `qr_student_code` | `s`: student code |
+| `qr_exam_code` | `e`: exam code |
+| `qr_exam_roll` | `r`: exam roll prefix |
+| `qr_exam_number` | `n`: roll number component, preserving leading zeros |
+| `qr_full_exam_roll` | Combined prefix and number |
+| `qr_raw_payload` | Exact decoded text, including invalid JSON if readable |
+| `qr_payload` | Validated metadata dictionary |
+| `qr_capture_status`, `qr_capture_source`, `qr_capture_message` | Decode diagnostics |
+
+Capture is non-fatal. Missing or invalid QR codes leave mapped fields as `None`;
+existing OCR processing can continue. Fields are returned by the stage and merged
+into the per-image pipeline context.
+
+For an offline QR-only test across every PDF page, use
+[tools/test_pdf_qr_capture.py](tools/test_pdf_qr_capture.py) with the PDF argument.
+Optional `--dpi` defaults to 200; `--report` defaults to
+`test_output/qr_capture_report.json`. The report contains per-page payloads and
+status counts, so keep it local if it contains student identifiers. No student
+API calls are made. The runner exits nonzero if any page lacks a valid capture.
+
+Local validation of [qrtestdata/OMR-2.pdf](qrtestdata/OMR-2.pdf): **54/54 valid QR
+captures (100%) at 200 DPI**, about 71 seconds including PDF rendering. This
+measures QR decode and schema validation, not independent verification of printed
+student details or full OMR/answer-processing accuracy.
 
 ## 🎯 UI Layout
 

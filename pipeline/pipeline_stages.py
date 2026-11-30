@@ -21,6 +21,7 @@ from .base_stage import PipelineStage
 from .aruco_check_stage import ArUcoCheckStage
 from .orientation_check_stage import OrientationCheckStage
 from .qr_reading_stage import QrReadingStage
+from .qr_context_stage import QrContextStage
 from .roll_number_extraction_stage import RollNumberExtractionStage
 from .fetch_student_stage import FetchStudentStage
 from .omr_processing_stage import OMRProcessingStage
@@ -60,6 +61,7 @@ class PipelineManager:
         
         # Core stages (always included)
         self.stages = [
+            QrContextStage(self.processor),  # Capture metadata even if later marker checks fail
             ArUcoCheckStage(self.processor),
             OrientationCheckStage(self.processor),
             QrReadingStage(self.processor),
@@ -177,6 +179,17 @@ class PipelineManager:
         uploaded_results_data = initial_context.get('uploaded_results_data') if initial_context else None
         
         if not uploaded_results_data:
+            if context.get('uploaded_answer_key'):
+                print(f"[{class_name}] Using answer key already supplied in context.")
+                return True
+            if self.get_stage('api_upload') is not None:
+                error_msg = (
+                    "No answer key loaded. Use 'Upload Results' to load the answer-key "
+                    "Excel/CSV file before processing and uploading marks."
+                )
+                context['uploaded_results_validation_error'] = error_msg
+                print(f"[{class_name}] ❌ ERROR: {error_msg}")
+                return False
             print(f"[{class_name}] ℹ️  No uploaded results data found. Pipeline will proceed without answer key.")
             return True  # Not an error - just proceed without answer key
         
@@ -310,6 +323,7 @@ class PipelineManager:
             
             answer_key.append({
                 'correctchoice': correctchoice_index,
+                'award_on_attempt': ',' in correctchoice_str,
                 'questioncategory': questioncategory,
                 'marks': marks,
                 'wrongquestion': wrongquestion
@@ -414,7 +428,7 @@ class PipelineManager:
             uploaded_results_loaded = self._validate_and_load_uploaded_results(initial_context, context)
             if uploaded_results_loaded is False:
                 # Validation failed - stop processing
-                error_msg = "Uploaded results validation failed"
+                error_msg = context.get('uploaded_results_validation_error', "Uploaded results validation failed")
                 print(f"[{class_name}] ❌ PIPELINE FAILED: {error_msg}")
                 print(f"[{class_name}] Stopping pipeline processing")
                 

@@ -36,6 +36,7 @@ test_input_pdf/
 BU_test_input_pdf copy/
 aruco_imgs/
 pdf_pages/
+**/*_pages/
 test_pdfs/
 .vscode/
 /test_pipeline

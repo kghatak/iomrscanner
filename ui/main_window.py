@@ -9,6 +9,46 @@ from .image_panel import ImagePanel
 from .results_panel import ResultsPanel
 
 
+class FolderPDFWorker(QThread):
+    """Render folder PDFs to their own page folders, off the UI thread."""
+    completed = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(self, folder, parent=None):
+        super().__init__(parent)
+        self.folder = folder
+
+    def run(self):
+        import os
+        from pdf_utils import convert_pdf_with_poppler, find_poppler_path
+        from pdf2image import pdfinfo_from_path
+        try:
+            found, poppler_path = find_poppler_path()
+            if not found:
+                raise RuntimeError('Poppler is required to load PDF pages.')
+            for filename in sorted(os.listdir(self.folder)):
+                source = os.path.join(self.folder, filename)
+                if not os.path.isfile(source) or not filename.lower().endswith('.pdf'):
+                    continue
+                output = os.path.splitext(source)[0] + '_pages'
+                os.makedirs(output, exist_ok=True)
+                count = int(pdfinfo_from_path(source, poppler_path=poppler_path)['Pages'])
+                for page in range(1, count + 1):
+                    if self.isInterruptionRequested():
+                        return
+                    target = os.path.join(output, f'page_{page:04d}.png')
+                    if os.path.isfile(target) and os.path.getsize(target) > 0 and os.path.getmtime(target) >= os.path.getmtime(source):
+                        continue
+                    rendered = convert_pdf_with_poppler(
+                        source, dpi=200, first_page=page, last_page=page,
+                        fmt='png', output_folder=output, paths_only=True,
+                    )
+                    os.replace(rendered[0], target)
+            self.completed.emit(self.folder)
+        except Exception as error:
+            self.error.emit(str(error))
+
+
 class PDFExtractionWorker(QThread):
     """Worker thread for extracting images from PDF"""
     progress_updated = pyqtSignal(int, str)  # progress percentage, status message
@@ -141,9 +181,7 @@ class MainWindow(QMainWindow):
         self.splitter = splitter
         
         # Connect signals
-        self.folder_selected.connect(self.image_panel.load_folder)
-        # Also set current_folder in results_panel when folder is selected
-        self.folder_selected.connect(lambda folder: setattr(self.results_panel, 'current_folder', folder))
+        self.folder_selected.connect(self.load_source_folder)
         self.image_panel.image_selected.connect(self.results_panel.show_image_details)
         
         # Connect results panel folder loading to image panel
@@ -243,7 +281,36 @@ class MainWindow(QMainWindow):
         if folder:
             self.statusBar().showMessage(f'Loading folder: {folder}')
             self.folder_selected.emit(folder)
-            self.statusBar().showMessage(f'Loaded: {folder}')
+
+    def load_source_folder(self, folder):
+        import os
+        if getattr(self, 'folder_pdf_worker', None) and self.folder_pdf_worker.isRunning():
+            self.statusBar().showMessage('PDF pages are still loading. Please wait before changing folders.')
+            return
+        if any(name.lower().endswith('.pdf') and os.path.isfile(os.path.join(folder, name)) for name in os.listdir(folder)):
+            self.statusBar().showMessage('Loading PDF pages; first extraction may take a minute...')
+            self.folder_pdf_worker = FolderPDFWorker(folder, self)
+            self.folder_pdf_worker.completed.connect(self._load_ready_folder)
+            self.folder_pdf_worker.error.connect(self._folder_pdf_error)
+            self.folder_pdf_worker.start()
+        else:
+            self._load_ready_folder(folder)
+
+    def _load_ready_folder(self, folder):
+        self.image_panel.load_folder(folder)
+        self.results_panel.current_folder = folder
+        self.statusBar().showMessage(f'Loaded images and PDF pages: {folder}')
+
+    def _folder_pdf_error(self, message):
+        self.statusBar().showMessage('PDF folder loading failed')
+        QMessageBox.warning(self, 'Cannot load PDF pages', message)
+
+    def closeEvent(self, event):
+        worker = getattr(self, 'folder_pdf_worker', None)
+        if worker and worker.isRunning():
+            worker.requestInterruption()
+            worker.wait()
+        super().closeEvent(event)
     
     def open_files(self):
         """Open one or more image files"""

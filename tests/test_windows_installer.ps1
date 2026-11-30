@@ -27,7 +27,7 @@ foreach ($statement in $ast.EndBlock.Statements) {
 }
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('OMR installer tests ' + [Guid]::NewGuid().ToString('N'))
 $savedEnvironment = @{}
-foreach ($name in @('PATH', 'TESSDATA_PREFIX', 'PYTHONHOME', 'PYTHONPATH', 'PYTHONUNBUFFERED', 'PYTHONNOUSERSITE', 'OMR_POPPLER_BIN', 'OMR_TEST_TESSERACT')) {
+foreach ($name in @('PATH', 'TESSDATA_PREFIX', 'PYTHONHOME', 'PYTHONPATH', 'PYTHONUNBUFFERED', 'PYTHONNOUSERSITE', 'OMR_POPPLER_BIN', 'OMR_TEST_TESSERACT', 'VIRTUAL_ENV', 'PIP_TARGET', 'PIP_PREFIX', 'PIP_USER', 'PIP_PYTHON', 'PIP_REQUIREMENT', 'PIP_CONSTRAINT', 'PIP_BUILD_CONSTRAINT', 'PIP_NO_DEPS', 'PIP_CONFIG_FILE', 'PIP_REQUIRE_VIRTUALENV')) {
     $savedEnvironment[$name] = @{ Exists = Test-Path "Env:$name"; Value = [Environment]::GetEnvironmentVariable($name, 'Process') }
 }
 $registryTestPath = 'Software\BignanManchaOMR-InstallerTests-' + [Guid]::NewGuid().ToString('N')
@@ -37,6 +37,9 @@ $script:notificationCount = 0
 function Send-EnvironmentChange { $script:notificationCount++ }
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
+    $hashFixture = Join-Path $temp 'hash.txt'
+    [IO.File]::WriteAllText($hashFixture, 'abc', [Text.Encoding]::ASCII)
+    Assert-True ((Get-Sha256 $hashFixture) -eq 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') 'SHA256 verification is incorrect.'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zipPath = Join-Path $temp 'source.zip'
     $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
@@ -77,6 +80,21 @@ try {
     Assert-True ($env:PATH.StartsWith("$EnvDir;$EnvDir\Scripts;$EnvDir\Library\bin;")) 'Tool PATH priority is incorrect.'
     Assert-True (-not $env:PYTHONHOME -and -not $env:PYTHONPATH) 'Inherited Python configuration was not cleared.'
     Assert-Throws { Test-Installation } 'Missing executables accepted.'
+    $AppEnvDir = Join-Path $temp '.venv with spaces'
+    $AppPython = Join-Path $AppEnvDir 'Scripts\python.exe'
+    $env:VIRTUAL_ENV = 'unrelated environment'
+    $env:PIP_TARGET = 'unrelated target'
+    $env:PIP_PREFIX = 'unrelated prefix'
+    $env:PIP_USER = 'true'
+    $env:PIP_CONFIG_FILE = 'unrelated pip configuration'
+    Set-AppEnvironment
+    Assert-True ($env:VIRTUAL_ENV -eq $AppEnvDir) 'Wrong virtual environment selected.'
+    Assert-True ($env:PATH.StartsWith("$AppEnvDir\Scripts;")) 'App venv PATH is not first.'
+    Assert-True (-not $env:PIP_TARGET -and -not $env:PIP_PREFIX -and -not $env:PIP_USER) 'Pip can install outside the venv.'
+    Assert-True ($env:PIP_CONFIG_FILE -eq 'NUL' -and $env:PIP_REQUIRE_VIRTUALENV -eq 'true') 'Pip isolation guards missing.'
+    Assert-Throws { Test-AppEnvironment } 'Missing virtual environment accepted.'
+    Assert-True ($payload.Contains("try { & `$AppPython 'main.py'")) 'App launch does not use venv Python.'
+    Assert-True ($payload.Contains("Run-Checked `$AppPython @('-I', '-m', 'pip', 'install'")) 'Package installation does not use venv Python.'
     Run-Checked $env:ComSpec @('/d', '/c', 'exit 0')
     Assert-Throws { Run-Checked $env:ComSpec @('/d', '/c', 'exit 7') } 'Native command failure was ignored.'
 

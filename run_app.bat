@@ -24,6 +24,8 @@ $Action = [string]$env:OMR_INSTALLER_ACTION
 $InstallRoot = Join-Path $env:LOCALAPPDATA 'BignanManchaOMR'
 $SourceDir = Join-Path $InstallRoot "app-$SourceCommit"
 $EnvDir = Join-Path $InstallRoot 'environment'
+$AppEnvDir = Join-Path $InstallRoot '.venv'
+$AppPython = Join-Path $AppEnvDir 'Scripts\python.exe'
 $ManagerDir = Join-Path $InstallRoot 'manager'
 $Manager = Join-Path $ManagerDir 'Library\bin\micromamba.exe'
 $ReadyFile = Join-Path $InstallRoot 'ready.txt'
@@ -58,6 +60,14 @@ function Run-Checked([string]$Executable, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) {
         throw "Command failed (exit $LASTEXITCODE): $Executable $($Arguments -join ' ')"
     }
+}
+
+function Get-Sha256([string]$Path) {
+    # Do not depend on PowerShell module discovery inherited from the caller.
+    $stream = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose(); $stream.Dispose() }
 }
 
 function Expand-Source([string]$Archive, [string]$Destination) {
@@ -161,12 +171,44 @@ function Set-ToolEnvironment {
     $env:OMR_POPPLER_BIN = "$EnvDir\Library\bin"
 }
 
+function Set-AppEnvironment {
+    Set-ToolEnvironment
+    $env:VIRTUAL_ENV = $AppEnvDir
+    $env:PATH = "$AppEnvDir\Scripts;$env:PATH"
+    # Prevent inherited pip settings from installing outside our venv.
+    foreach ($name in @('PIP_TARGET', 'PIP_PREFIX', 'PIP_USER', 'PIP_PYTHON', 'PIP_REQUIREMENT', 'PIP_CONSTRAINT', 'PIP_BUILD_CONSTRAINT', 'PIP_NO_DEPS')) {
+        Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+    }
+    $env:PIP_CONFIG_FILE = 'NUL'
+    $env:PIP_REQUIRE_VIRTUALENV = 'true'
+}
+
+function Test-AppEnvironment {
+    if (-not (Test-Path -LiteralPath (Join-Path $AppEnvDir 'pyvenv.cfg') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $AppPython -PathType Leaf)) {
+        throw 'Application virtual environment is missing. Run with --repair.'
+    }
+    $probe = @'
+import os, sys
+from pathlib import Path
+expected = Path(os.environ['VIRTUAL_ENV']).resolve()
+assert Path(sys.prefix).resolve() == expected, 'Wrong application environment'
+assert sys.prefix != sys.base_prefix, 'Application Python is not running in a venv'
+assert not __import__('site').ENABLE_USER_SITE, 'User-site packages must be disabled'
+config = (expected / 'pyvenv.cfg').read_text().lower()
+assert 'include-system-site-packages = false' in config, 'System site packages are enabled'
+print('Verified isolated application venv:', sys.prefix)
+'@
+    Run-Checked $AppPython @('-I', '-c', $probe)
+}
+
 function Test-Installation {
     foreach ($file in @("$EnvDir\python.exe", "$EnvDir\Library\bin\tesseract.exe", "$EnvDir\Library\bin\pdfinfo.exe", "$EnvDir\Library\bin\pdftoppm.exe")) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing component: $file. Run with --repair." }
     }
-    Set-ToolEnvironment
-    Run-Checked "$EnvDir\python.exe" @('-m', 'pip', 'check')
+    Set-AppEnvironment
+    Test-AppEnvironment
+    Run-Checked $AppPython @('-I', '-m', 'pip', 'check')
     # Verify real OCR and PDF conversion, not merely executable existence.
     $probe = @'
 import os, tempfile
@@ -188,7 +230,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert images, 'PDF conversion returned no images'
 print('Python packages, OCR engine, English language data, and PDF conversion verified.')
 '@
-    Run-Checked "$EnvDir\python.exe" @('-c', $probe)
+    Run-Checked $AppPython @('-I', '-c', $probe)
 }
 
 try {
@@ -248,6 +290,8 @@ try {
     $needsSetup = $Action -eq '--repair' -or -not (Test-Path -LiteralPath $ReadyFile)
     if (-not $needsSetup) { $needsSetup = (Get-Content -LiteralPath $ReadyFile -Raw).Trim() -ne $SourceCommit }
     if (-not (Test-Path -LiteralPath (Join-Path $SourceDir 'main.py'))) { $needsSetup = $true }
+    if (-not (Test-Path -LiteralPath (Join-Path $AppEnvDir 'pyvenv.cfg')) -or
+        -not (Test-Path -LiteralPath $AppPython)) { $needsSetup = $true }
 
     if ($needsSetup) {
         Remove-Item -LiteralPath $ReadyFile -Force -ErrorAction SilentlyContinue
@@ -266,7 +310,7 @@ try {
             if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) { throw 'Windows tar.exe was not found. Install Windows updates and check your Windows system PATH.' }
             $bootstrap = Join-Path $Work 'micromamba.tar.bz2'
             Download-File $BootstrapUrl $bootstrap
-            if ((Get-FileHash -LiteralPath $bootstrap -Algorithm SHA256).Hash -ne $BootstrapSha256) { throw 'Bootstrap checksum verification failed. Nothing will be executed.' }
+            if ((Get-Sha256 $bootstrap) -ne $BootstrapSha256) { throw 'Bootstrap checksum verification failed. Nothing will be executed.' }
             New-Item -ItemType Directory -Path $ManagerDir -Force | Out-Null
             Run-Checked 'tar.exe' @('-xjf', $bootstrap, '-C', $ManagerDir, 'Library/bin/micromamba.exe')
         }
@@ -279,7 +323,15 @@ try {
             Run-Checked $Manager @('--no-rc', 'create', '--yes', '--override-channels', '--channel', 'conda-forge', '--prefix', $EnvDir, 'python=3.12', 'pip', 'tesseract', 'poppler')
         }
         Set-ToolEnvironment
-        Run-Checked "$EnvDir\python.exe" @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $folders[0].FullName 'requirements.txt'))
+        if ($Action -eq '--repair' -and (Test-Path -LiteralPath $AppEnvDir)) {
+            Remove-Item -LiteralPath $AppEnvDir -Recurse -Force
+        }
+        # A standard venv provides explicit Python package isolation, while the
+        # micromamba base supplies Python and the native OCR/PDF DLLs.
+        Run-Checked "$EnvDir\python.exe" @('-I', '-m', 'venv', $AppEnvDir)
+        Set-AppEnvironment
+        Test-AppEnvironment
+        Run-Checked $AppPython @('-I', '-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $folders[0].FullName 'requirements.txt'))
         Test-Installation
         if (Test-Path -LiteralPath $SourceDir) {
             $backup = "$SourceDir-backup-$([Guid]::NewGuid().ToString('N'))"
@@ -300,9 +352,11 @@ try {
         Set-Content -LiteralPath $ReadyFile -Value $SourceCommit -Encoding ASCII
         Write-Host 'Installation complete. A desktop shortcut has been created.'
     } else {
-        Set-ToolEnvironment
+        Set-AppEnvironment
         if (-not (Test-Path -LiteralPath "$EnvDir\python.exe")) { throw 'Python is missing. Run with --repair.' }
     }
+    # Fail closed on every launch; never fall back to system/base Python.
+    Test-AppEnvironment
     # Register only the native-tool folder, not this installation's Python.
     # The process-local PATH above still takes priority over other installations.
     $tesseractBin = "$EnvDir\Library\bin"
@@ -313,7 +367,7 @@ try {
     }
     Write-Host 'Starting application. Keep this console open until you close the application.'
     Push-Location $SourceDir
-    try { & "$EnvDir\python.exe" 'main.py'; $ExitCode = $LASTEXITCODE }
+    try { & $AppPython 'main.py'; $ExitCode = $LASTEXITCODE }
     finally { Pop-Location }
 } catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
