@@ -12,13 +12,9 @@ fpdf>=1.7.2
 qrcode>=8.0
 requests>=2.25.0
 
-# ML Pipeline dependencies
+# Excel answer-key support
 pandas>=2.2.0,<3.0.0
 openpyxl>=3.1.0
-torch>=2.0.0
-torchvision>=0.15.0
-matplotlib>=3.5.0
-scikit-learn>=1.0.0
 
 # Platform-specific build tools (install as needed)
 dmgbuild>=1.6.0; sys_platform == "darwin"

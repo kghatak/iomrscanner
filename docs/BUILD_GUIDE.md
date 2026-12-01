@@ -190,7 +190,6 @@ jobs:
 
 ```python
 # Add to PyInstaller command for smaller builds
---exclude-module matplotlib
 --exclude-module numpy.random._examples
 --exclude-module tkinter
 ```

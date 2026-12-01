@@ -74,9 +74,6 @@ class PipelineManager:
             APIUploadStage(self.processor)
         ]
         
-        # NOTE: ML Dataset Generator stage is DISABLED by default
-        # To enable, manually add it: processor.pipeline_manager.add_stage(MLDatasetGeneratorStage(processor), position=6)
-        
         print(f"[{class_name}] Default stages created:")
         for i, stage in enumerate(self.stages, 1):
             print(f"[{class_name}]   Stage {i}: {stage.get_stage_name()} - {stage.get_stage_description()}")

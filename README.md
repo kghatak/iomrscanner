@@ -44,7 +44,11 @@ Tesseract, Poppler, or administrator access is required beforehand.
    `--repair` to reinstall/repair it, or `--uninstall` to remove it. Uninstall
    also removes the PATH entry if this launcher added it.
 
-First setup downloads large packages, including PyTorch. Restricted networks,
+The scanner does not include ML training, dataset generation, or label review.
+It uses OpenCV and Tesseract for sheet processing; pandas and openpyxl support
+Excel answer keys. No PyTorch installation is required.
+
+First setup downloads Python and native processing tools. Restricted networks,
 blocked PowerShell, antivirus policies, or missing Windows updates can still
 prevent setup; this is not a guarantee of compatibility with every machine.
 The source commit is pinned, but dependency versions are not fully locked.

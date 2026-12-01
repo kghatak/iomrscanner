@@ -40,6 +40,37 @@ try {
     $hashFixture = Join-Path $temp 'hash.txt'
     [IO.File]::WriteAllText($hashFixture, 'abc', [Text.Encoding]::ASCII)
     Assert-True ((Get-Sha256 $hashFixture) -eq 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') 'SHA256 verification is incorrect.'
+    # A launcher/terminal can lock the root even after its files are deleted.
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class OMRInstallerDirectoryLockTest {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern SafeFileHandle CreateFile(string name, uint access,
+        uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+}
+'@
+    $owned = Join-Path $temp 'locked install'
+    New-Item -ItemType Directory -Path $owned | Out-Null
+    $ownerMarker = Join-Path $owned 'installation-owner.txt'
+    Set-Content -LiteralPath $ownerMarker -Value 'test-owner'
+    Set-Content -LiteralPath (Join-Path $owned 'disposable.txt') -Value 'fixture'
+    $directoryLock = [OMRInstallerDirectoryLockTest]::CreateFile($owned, 1, 3, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+    try {
+        Assert-True (-not $directoryLock.IsInvalid) 'Could not lock test directory.'
+        Assert-Throws { Remove-OwnedInstallationDirectory $owned 'test-owner' } 'Locked root removal unexpectedly succeeded.'
+        Assert-True ((Get-Content -LiteralPath $ownerMarker -Raw).Trim() -eq 'test-owner') 'Failed uninstall lost ownership marker.'
+    } finally { $directoryLock.Dispose() }
+    Remove-OwnedInstallationDirectory $owned 'test-owner'
+    Assert-True (-not (Test-Path -LiteralPath $owned)) 'Uninstall retry did not remove the root.'
+    New-Item -ItemType Directory -Path $owned | Out-Null
+    Remove-OwnedInstallationDirectory $owned 'test-owner'
+    Assert-True (-not (Test-Path -LiteralPath $owned)) 'Empty legacy uninstall residue was not removed.'
+    New-Item -ItemType Directory -Path $owned | Out-Null
+    Set-Content -LiteralPath (Join-Path $owned 'keep.txt') -Value 'unowned'
+    Assert-Throws { Remove-OwnedInstallationDirectory $owned 'test-owner' } 'Unowned nonempty folder was removed.'
+    Assert-True (Test-Path -LiteralPath (Join-Path $owned 'keep.txt')) 'Unowned data was changed.'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zipPath = Join-Path $temp 'source.zip'
     $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')

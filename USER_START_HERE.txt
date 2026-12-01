@@ -1,0 +1,32 @@
+BIGNAN MANCHA OMR READER - WINDOWS QUICK START
+
+1. Extract the ZIP to a folder. Do not run directly inside the ZIP.
+2. Connect to the internet and double-click run_app.bat.
+3. Keep the command window open. First-time setup downloads the app,
+   Python, Tesseract and other required components; allow time to finish.
+4. The application opens automatically. Next time, use the desktop
+   shortcut or double-click run_app.bat again.
+5. Before processing sheets, click "Upload Results" to load the answer-key
+   Excel/CSV file. Select the matching class and number of questions.
+
+REPAIR / REINSTALL
+1. Close the application and any setup windows. Connect to the internet.
+   Also close old launcher windows waiting at "Press any key to continue".
+2. Open the extracted ZIP folder in File Explorer. Type cmd in the address
+   bar and press Enter to open Command Prompt in that folder.
+3. Type run_app.bat --repair and press Enter. Keep the window open until
+   setup finishes and the application opens.
+
+For a completely clean reinstall (only if repair does not help):
+- Back up scans, results and any other files you want to keep, especially
+  anything inside %LOCALAPPDATA%\BignanManchaOMR.
+- In the same Command Prompt, run .\run_app.bat --uninstall.
+- Type REMOVE when asked. This deletes ALL files in the managed install
+  folder above, including results and source backups stored there.
+- Once removal finishes, double-click run_app.bat to install again.
+
+If uninstall reports "being used by another process", close old OMR
+launcher windows and terminals opened in the installation folder, then
+retry. If you cannot find the locking window, restart Windows and retry
+uninstall before opening the app.
+

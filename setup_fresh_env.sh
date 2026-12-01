@@ -110,7 +110,7 @@ python -c "from PIL import Image; print('   ✅ Pillow imported successfully')" 
 
 echo ""
 echo "========================================="
-echo "🤖 Testing ML Pipeline Dependencies"
+echo "Testing Excel Answer-Key Dependencies"
 echo "========================================="
 
 echo "Testing Pandas..."
@@ -118,15 +118,6 @@ python -c "import pandas as pd; print(f'   ✅ Pandas {pd.__version__}')" || ech
 
 echo "Testing openpyxl..."
 python -c "import openpyxl; print(f'   ✅ openpyxl {openpyxl.__version__}')" || echo "   ❌ openpyxl failed"
-
-echo "Testing PyTorch..."
-python -c "import torch; print(f'   ✅ PyTorch {torch.__version__}')" || echo "   ❌ PyTorch failed"
-
-echo "Testing scikit-learn..."
-python -c "import sklearn; print(f'   ✅ scikit-learn {sklearn.__version__}')" || echo "   ❌ scikit-learn failed"
-
-echo "Testing Matplotlib..."
-python -c "import matplotlib; print(f'   ✅ Matplotlib {matplotlib.__version__}')" || echo "   ❌ Matplotlib failed"
 
 echo ""
 echo "========================================="

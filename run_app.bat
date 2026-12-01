@@ -70,6 +70,33 @@ function Get-Sha256([string]$Path) {
     finally { $sha.Dispose(); $stream.Dispose() }
 }
 
+function Remove-OwnedInstallationDirectory([string]$Directory, [string]$ExpectedOwner) {
+    $ownerPath = Join-Path $Directory 'installation-owner.txt'
+    $children = @(Get-ChildItem -LiteralPath $Directory -Force)
+    # An interrupted older uninstall may have left only an empty, locked root.
+    if ($children.Count -gt 0 -and
+        (-not (Test-Path -LiteralPath $ownerPath -PathType Leaf) -or
+         (Get-Content -LiteralPath $ownerPath -Raw).Trim() -cne $ExpectedOwner)) {
+        throw "Refusing to remove an unrecognized installation folder: $Directory"
+    }
+    try {
+        foreach ($child in $children) {
+            if ($child.Name -ne 'installation-owner.txt') {
+                Remove-Item -LiteralPath $child.FullName -Recurse -Force
+            }
+        }
+        if (Test-Path -LiteralPath $ownerPath) { Remove-Item -LiteralPath $ownerPath -Force }
+        Remove-Item -LiteralPath $Directory -Force
+    } catch {
+        # Keep retries safe even when a shell holds the empty root open.
+        if ((Test-Path -LiteralPath $Directory -PathType Container) -and
+            -not (Test-Path -LiteralPath $ownerPath)) {
+            Set-Content -LiteralPath $ownerPath -Value $ExpectedOwner -Encoding ASCII
+        }
+        throw "Uninstall could not finish: $($_.Exception.Message) Close the OMR app, old launcher/Command Prompt windows (including 'Press any key' windows), and terminals opened inside '$Directory', then run --uninstall again. Some installation files may already have been removed."
+    }
+}
+
 function Expand-Source([string]$Archive, [string]$Destination) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
@@ -213,8 +240,8 @@ function Test-Installation {
     $probe = @'
 import os, tempfile
 from pathlib import Path
-import cv2, flask, numpy, pandas, PyQt5, pytesseract, requests, torch, torchvision
-import openpyxl, matplotlib, sklearn, qrcode
+import cv2, flask, numpy, pandas, PyQt5, pytesseract, requests
+import openpyxl, qrcode
 from PIL import Image
 from fpdf import FPDF
 from pdf2image import convert_from_path
@@ -248,7 +275,9 @@ try {
     }
     if ($Action -in @('--uninstall', '-u')) {
         if (-not (Test-Path -LiteralPath $InstallRoot)) { Write-Host 'No managed installation found.'; exit 0 }
-        if (-not (Test-Path -LiteralPath $OwnerFile) -or (Get-Content -LiteralPath $OwnerFile -Raw).Trim() -ne $OwnerId) {
+        $emptyUninstallResidue = @(Get-ChildItem -LiteralPath $InstallRoot -Force).Count -eq 0
+        if (-not $emptyUninstallResidue -and
+            (-not (Test-Path -LiteralPath $OwnerFile) -or (Get-Content -LiteralPath $OwnerFile -Raw).Trim() -ne $OwnerId)) {
             throw "Refusing to remove an unrecognized installation folder: $InstallRoot"
         }
         try {
@@ -259,12 +288,13 @@ try {
         Write-Host 'It does not remove system Python/Tesseract/Poppler or scans outside that folder.'
         try { $confirmation = Read-Host 'Type REMOVE to confirm' } finally { $uninstallLock.Dispose() }
         if ($confirmation -cne 'REMOVE') { exit 0 }
+        if ($emptyUninstallResidue) { Set-Content -LiteralPath $OwnerFile -Value $OwnerId -Encoding ASCII }
         # Leave pre-existing user entries and all machine-wide PATH entries alone.
         if ((Test-Path -LiteralPath $TesseractPathFile) -and
             (Get-Content -LiteralPath $TesseractPathFile -Raw).Trim() -eq "$EnvDir\Library\bin") {
             $null = Update-TesseractUserPath "$EnvDir\Library\bin" -Remove
         }
-        if (Test-Path -LiteralPath $InstallRoot) { Remove-Item -LiteralPath $InstallRoot -Recurse -Force }
+        if (Test-Path -LiteralPath $InstallRoot) { Remove-OwnedInstallationDirectory $InstallRoot $OwnerId }
         if (Test-Path -LiteralPath $Shortcut) { Remove-Item -LiteralPath $Shortcut -Force }
         Write-Host 'Uninstalled.'
         exit 0
