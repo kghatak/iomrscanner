@@ -16,7 +16,7 @@ Set-StrictMode -Version 2.0
 
 # Publisher settings: advance SourceCommit only after testing the release.
 $Repository = 'kghatak/iomrscanner'
-$SourceCommit = 'bab3a6c63ef54c43c03a031a0aadad4656fba592'
+$SourceCommit = '62fd1053acc61a0d9524f653feb5506fea446285'
 $BootstrapUrl = 'https://api.anaconda.org/download/conda-forge/micromamba/2.9.0/win-64/micromamba-2.9.0-0.tar.bz2'
 $BootstrapSha256 = '97a336f4ab794bd96a6a4da5e6ed63e75a1d31830414a182419b23d3b36f3fe0'
 $SourceUrl = "https://codeload.github.com/$Repository/zip/$SourceCommit"
