@@ -198,7 +198,8 @@ def estimated_column_rectangle_two_missing_points(
     """
     Estimate a column rectangle when exactly two markers are missing.
     
-    TODO: Implementation to be added later.
+    Opposite corners define both dimensions. Adjacent corners define one
+    dimension; borrow only the missing dimension from complete columns.
     
     Args:
         rectangle_id: Identifier for the rectangle (e.g., 'col1_rect')
@@ -234,9 +235,32 @@ def estimated_column_rectangle_two_missing_points(
         return None
     
     print(f"[{class_name}] Missing marker IDs: {missing_markers}")
-    print(f"[{class_name}] TODO: Two missing points estimation logic to be implemented")
-    
-    return None
+    midpoints = detection_info.get('marker_midpoints', [])
+    ids = detection_info.get('detected_ids', [])
+    if len(midpoints) != len(ids):
+        return None
+    positions = {mid: (int(point[0]), int(point[1]))
+                 for mid, point in zip(ids, midpoints) if mid in present_markers}
+    if len(positions) != 2:
+        return None
+    a, b, c, d = marker_ids
+    left = [positions[mid][0] for mid in (a, b) if mid in positions]
+    right = [positions[mid][0] for mid in (c, d) if mid in positions]
+    top = [positions[mid][1] for mid in (a, c) if mid in positions]
+    bottom = [positions[mid][1] for mid in (b, d) if mid in positions]
+    references = [rect for rect in detected_rectangles.values()
+                  if rect is not None and rect[2] > rect[0] and rect[3] > rect[1]]
+    if not (left and right and top and bottom) and not references:
+        return None
+    width = int(sum(rect[2] - rect[0] for rect in references) / len(references)) if references else 0
+    height = int(sum(rect[3] - rect[1] for rect in references) / len(references)) if references else 0
+    x_min = min(left) if left else max(right) - width
+    x_max = max(right) if right else min(left) + width
+    y_min = min(top) if top else max(bottom) - height
+    y_max = max(bottom) if bottom else min(top) + height
+    if x_min >= x_max or y_min >= y_max:
+        return None
+    return (x_min, y_min, x_max, y_max)
 
 
 def estimated_column_rectangle_at_least_one_point(
@@ -278,8 +302,13 @@ def estimated_column_rectangle_at_least_one_point(
     print(f"[{class_name}] Required marker IDs: {marker_ids}")
     print(f"[{class_name}] Detected markers: {detected_markers}")
     
+    # Missing columns are represented by None, not reference rectangles.
+    detected_rectangles = {
+        key: rect for key, rect in detected_rectangles.items()
+        if rect is not None and rect[2] > rect[0] and rect[3] > rect[1]
+    }
     # Step 1: Check there should be at least one detected_rectangle
-    if not detected_rectangles or len(detected_rectangles) == 0:
+    if not detected_rectangles:
         print(f"[{class_name}] ❌ No detected rectangles available for reference")
         print(f"[{class_name}] Cannot calculate average dimensions")
         return None

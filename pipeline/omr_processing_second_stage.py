@@ -189,6 +189,13 @@ class OMRProcessingSecondStage(PipelineStage):
             remaining_missing = [col for col in missing_columns if col not in estimated_columns]
             if remaining_missing:
                 print(f"[{class_name}]   Still missing: {remaining_missing}")
+                return self.create_stage_result(
+                    success=False,
+                    error=f"Could not estimate column rectangles: {', '.join(remaining_missing)}. "
+                          "Insufficient usable marker geometry; rescan the sheet.",
+                    estimated_columns=estimated_columns,
+                    missing_columns=remaining_missing
+                )
             
             # Save visualization image if any changes were made
             if viz_image_path:
